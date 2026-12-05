@@ -9,9 +9,11 @@ use either::Either;
 // proconio: input! で数値・配列・文字列を型付きで読み取る。Usize1 は1始まりの番号を0始まりに直す。
 #[allow(unused_imports)]
 use proconio::{input, marker::{Chars, Usize1}};
-// ac-library-rs: Dsu で連結成分を管理できる。セグメント木なども必要に応じて追加できる。
+// ac-library-rs: Dsu は連結成分の管理、pow_mod は「底^指数を法で割った余り」の計算に使う。
+// pow_mod(底: i64, 指数: i64, 法: u32) -> u32。指数は0以上、法は1以上2^31以下。
+// 例: pow_mod(2, 10, 1_000_000_007) == 1024
 #[allow(unused_imports)]
-use ac_library::Dsu;
+use ac_library::{pow_mod, Dsu};
 // superslice: ソート済み配列の lower_bound / upper_bound で二分探索できる。
 #[allow(unused_imports)]
 use superslice::Ext;
