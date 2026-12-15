@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
+import shutil
 
 ROOT = Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location('ahc_lab', ROOT / 'ahc-lab/lab.py')
@@ -56,6 +57,54 @@ class LabTests(unittest.TestCase):
         self.assertEqual([p.stem for p in ten], [f'{i:04d}' for i in range(0,100,10)])
         self.assertTrue(set(ten)<=set(hundred))
         with self.assertRaises(ValueError): lab.select_cases(c,101)
+
+    @unittest.skipUnless(shutil.which('cargo'), 'Cargo required')
+    def test_cargo_external_crate_saved_source_and_diagnostics(self):
+        # Use an already cached registry dependency, without network or contest code.
+        registry = Path(os.environ.get('CARGO_HOME', str(Path.home()/'.cargo'))) / 'registry/src'
+        if not all(list(registry.glob('*/'+name)) for name in ('itertools-0.14.0','permutohedron-0.2.4')):
+            self.skipTest('cached registry fixtures not available')
+        manifest = self.root/'Cargo.toml'
+        manifest.write_text('[package]\nname="cargo-fixture"\nversion="0.1.0"\nedition="2021"\n'
+                            '[dependencies]\nitertools="=0.14.0"\npermutohedron="=0.2.4"\n[[bin]]\nname="main"\npath="main.rs"\n[workspace]\n',encoding='utf-8')
+        main = self.root/'main.rs'
+        main.write_text('use itertools::Itertools; use permutohedron::LexicalPermutation; '
+                        'fn main(){let mut a=[1,2]; assert!(a.next_permutation()); println!("{}", a.iter().sorted().count());}',encoding='utf-8')
+        self.c.update(source='main.rs',build_mode='cargo',cargo_manifest='Cargo.toml',cargo_offline=True,
+                      solver_command=['{solver}'],build_timeout_seconds=120)
+        self.write_config()
+        runner=lab.Lab(self.config)
+        saved=runner.freeze('external crate')
+        # An invalid current source must not affect the frozen version.
+        main.write_text('not rust',encoding='utf-8')
+        rid=runner.start(10,'saved Cargo',saved['filename'])
+        runner.thread.join(120)
+        self.assertFalse(runner.lock.locked())
+        result=next(r for r in runner.list_runs() if r['id']==rid)
+        self.assertEqual(result['state'],'complete',result.get('error'))
+        self.assertEqual(result['summary']['score_sum'],20)
+        folder=self.root/'runs'/rid
+        self.assertEqual((folder/'Cargo.original.toml').read_bytes(),manifest.read_bytes())
+        self.assertTrue((folder/'cargo-project/Cargo.lock').is_file())
+        self.assertFalse((self.root/'Cargo.lock').exists())
+        self.assertEqual(main.read_text(),'not rust')
+        broken=self.run_lab(1)
+        self.assertEqual(broken['state'],'error')
+        log=(self.root/'runs'/broken['id']/'build.stderr.txt').read_text(encoding='utf-8')
+        self.assertIn('error',log)
+        self.assertNotEqual(broken.get('solver_sha256'),result['solver_sha256'])
+
+    def test_cargo_config_and_local_dependency_rejected(self):
+        self.c.update(build_mode='cargo',build_command=['rustc'])
+        self.write_config()
+        with self.assertRaisesRegex(ValueError,'build_command'):
+            lab.load_config(self.config)
+        self.c.pop('build_command')
+        manifest=self.root/'Cargo.toml'
+        manifest.write_text('[dependencies]\nlocal={path="../other"}\n',encoding='utf-8')
+        c=dict(self.c,_root=str(self.root))
+        with self.assertRaisesRegex(ValueError,'path依存'):
+            lab.cargo_build(c,self.root/'main.rs',self.root/'solver.exe',self.root,threading.Event())
 
     def test_real_process_pipeline_and_snapshot_and_comparison(self):
         a = self.run_lab()

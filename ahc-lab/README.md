@@ -59,7 +59,9 @@ python -X utf8 ahc-lab/lab.py run --config "contests/$contest/lab.json" --submis
 | `inputs` | 公式生成器で用意した入力のフォルダ |
 | `runs` | この大会の結果フォルダ。大会ごとに分ける |
 | `direction` | 大きいほど良いなら `max`、小さいほど良いなら `min` |
-| `build_command` | Rustなら既存例を利用。事前ビルドした実行ファイル／Pythonなら省略可能 |
+| `build_mode` | `cargo` ならCargoのreleaseビルド。省略時は従来のコマンド方式 |
+| `cargo_manifest` | Cargoモードで使う `Cargo.toml`。rootからの相対パス。既定は `Cargo.toml` |
+| `build_command` | 従来のコマンド方式用。Cargoモードでは削除。事前ビルドした実行ファイル／Pythonなら省略可能 |
 | `solver_command` | 解答の起動方法。`{solver}` を必ず含める |
 | `judge_command` | 公式vis等に入力と解答出力を渡すコマンド |
 | `timeout_seconds` | ケースごとの解答実行の打ち切り秒数 |
@@ -83,6 +85,34 @@ python -X utf8 ahc-lab/lab.py run --config "contests/$contest/lab.json" --count 
 任意の件数も `--count 50` のように指定できます。入力が50件しかない場合、100件として重複実行せずエラーにします。最大100件です。
 
 公式ツールの使い方は、参加する大会で配布されたREADMEを参照してください。初回に公式ツールをビルドするか、配布されている実行ファイルを用意し、その場所を設定します。以降は画面から解答のみをビルドします。
+
+### Cargoで外部クレートを使う
+
+新規作業場所はCargoモードで作成します。Python 3.11以上とCargoが必要です。編集するのは大会フォルダ直下の `main.rs` と `Cargo.toml` です。依存クレートはその `Cargo.toml` の `[dependencies]` に追加します。
+
+```toml
+[dependencies]
+permutohedron = "=0.2.4"
+proconio = "=0.5.0"
+```
+
+既存の `lab.json` は `build_command` を削除し、次を追加すると切り替わります。入力・採点方式など、その他の設定は維持してください。
+
+```json
+"build_mode": "cargo",
+"cargo_manifest": "Cargo.toml",
+"build_timeout_seconds": 300
+```
+
+Cargo.tomlには通常の `[package]`（name/version/edition）も必要です。エディタや `cargo run` 用には `[[bin]]` の `name = "main"` と `path = "main.rs"` を設定します。親フォルダのCargoプロジェクトから独立させる場合は空の `[workspace]` を追加します。
+
+Labは実行ごとに `source.rs`、元の `Cargo.original.toml`、ビルド用 `cargo-project/Cargo.toml`、解決後の `cargo-project/Cargo.lock`、ビルドした実行ファイルを保存します。既存のCargo.lockがあればコピーして使い、必要な解決更新は実行フォルダ内だけで行います。元のCargo.toml・Cargo.lock・main.rsは書き換えません。保存版もそのソースをビルドしますが、依存設定は実行時点のCargo.tomlです。freeze時点の依存設定を固定する機能ではありません。
+
+初回はクレート取得に通信と時間が必要です。取得済みの依存だけを使うなら `"cargo_offline": true`、コピーしたlockfileの更新を禁止するなら `"cargo_locked": true` を設定できます。packageのfeaturesは `"cargo_features": ["feature名"]` で選べます。依存キャッシュは `runs/.cargo-target/` で共有します。コンパイルエラーは画面の「ビルドログ」で確認できます。
+
+対応範囲は単一ファイルとregistry/git由来の依存クレートです。自身の `lib.rs`・build.rs、path依存、workspace継承、target別依存、patch等は自動で取り込みません。Cargoの設定ファイルやツールチェーン全体も保存しません。複数ファイルは単一ファイル化するか、従来の独自ビルド方式を使ってください。
+
+実行ファイルの特定には [Cargo公式のJSONビルドメッセージ](https://doc.rust-lang.org/cargo/reference/external-tools.html#json-messages) を使用します。
 
 ### コマンドの書式
 
@@ -160,7 +190,7 @@ python -X utf8 ahc-lab/lab.py run --config "contests/$contest/lab.json" --count 
 
 ## 利用範囲と安全性
 
-- 実機で確認している環境はWindows・Python 3.14・Rust 1.98です。Pythonのコードは3.10以上を対象に書いていますが、他OS・他バージョンでの実機確認は行っていません。`.cmd` はWindows専用です。他OSではPythonコマンドで起動し、公式ツールの実行ファイル名も合わせてください。
+- 実機で確認している環境はWindows・Python 3.14・Rust 1.98です。CargoモードはPython 3.11以上、それ以外は3.10以上が必要です。他OS・他バージョンでの実機確認は行っていません。`.cmd` はWindows専用です。他OSではPythonコマンドで起動し、公式ツールの実行ファイル名も合わせてください。
 - このツールは設定に書いたコマンドを通常の権限で実行します。隔離して安全化する仕組みではありません。自分で確認したコードと設定を使用してください。ローカルホストだけで待ち受けますが、起動するプログラム自体の通信は制限しません。
 - 単一ファイルのRust・Pythonで確認しています。別言語や複数ファイルへの対応を自動で保証するものではありません。補助ファイル・外部ライブラリ・実行時データは別途設定してください。
 - ケースの得点は有限値で絶対値2^53以下を対象にします。超える値は欠測にし、合計も画面の整数精度の範囲を超える場合は「精度範囲外」と表示して順位対象から外します。小数には浮動小数点の誤差があります。

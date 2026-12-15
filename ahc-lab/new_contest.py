@@ -25,16 +25,30 @@ def create_contest(root: Path, contest: str, port: int | None = None) -> Path:
     for name in ('inputs', 'tools', 'runs', 'submissions'):
         (target / name).mkdir()
     (target / 'main.rs').write_bytes(main)
+    (target / 'Cargo.toml').write_text('''[package]
+name = "ahc-solver"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Add external crates here.
+
+[[bin]]
+name = "main"
+path = "main.rs"
+
+[workspace]
+''', encoding='utf-8')
     config = {
         'name': contest.upper(), 'root': '.', 'source': 'main.rs',
         'submissions': 'submissions', 'inputs': 'inputs', 'runs': 'runs',
         'ready': False,
         'setup_message': '公式ツール・入力・入出力方式・採点方向を設定し、readyをtrueにしてください。',
         'direction': None, 'mode': None,
-        'build_command': ['rustc', '--edition=2021', '-O', '{source}', '-o', '{binary}'],
+        'build_mode': 'cargo', 'cargo_manifest': 'Cargo.toml',
         'solver_command': ['{solver}'], 'judge_command': [],
         'timeout_seconds': 10, 'judge_timeout_seconds': 10,
-        'build_timeout_seconds': 120, 'workers': 1, 'features': []
+        'build_timeout_seconds': 300, 'workers': 1, 'features': []
     }
     (target / 'lab.json').write_text(json.dumps(config, ensure_ascii=False, indent=2)+'\n', encoding='utf-8')
     lines = ['@echo off', 'setlocal', r'cd /d "%~dp0..\.."',
@@ -47,6 +61,7 @@ def create_contest(root: Path, contest: str, port: int | None = None) -> Path:
 
 `main.rs` を編集・保存し、`open-lab.cmd` から画面を開きます。
 共通部品は [library.rs](../../ahc-human/library.rs)、構造の見本は [examples](../../ahc-human/examples/README.md) を参照してください。
+外部クレートはこのフォルダの `Cargo.toml` の `[dependencies]` に追加します。LabはCargoのreleaseビルドを使います（Python 3.11以上が必要）。初回は依存クレートの取得に通信が必要な場合があります。
 
 ## 最初の設定
 

@@ -73,6 +73,18 @@ def load_config(path):
     # Allow the dashboard to open, but never execute an unconfigured contest.
     if c.get('ready', True) is False:
         return c
+    if c.get('build_mode', 'command') not in ('command', 'cargo'):
+        raise ValueError('build_mode は command または cargo にしてください')
+    if c.get('build_mode') == 'cargo':
+        if c.get('build_command'):
+            raise ValueError('Cargoモードでは build_command を削除してください')
+        if not isinstance(c.get('cargo_manifest', 'Cargo.toml'), str) or not c.get('cargo_manifest', 'Cargo.toml'):
+            raise ValueError('cargo_manifest にCargo.tomlのパスを指定してください')
+        for key in ('cargo_offline', 'cargo_locked'):
+            if key in c and not isinstance(c[key], bool):
+                raise ValueError(f'{key} は true または false にしてください')
+        if not isinstance(c.get('cargo_features', []), list) or not all(isinstance(x, str) and x for x in c.get('cargo_features', [])):
+            raise ValueError('cargo_features はfeature名の配列にしてください')
     if c.get('direction') not in ('max', 'min'):
         raise ValueError('direction は max または min を指定してください')
     if c.get('mode', 'offline') not in ('offline', 'interactive'):
@@ -132,6 +144,85 @@ def command(template, variables):
             arg = arg.replace('{' + key + '}', str(value))
         result.append(arg)
     return result
+
+
+def cargo_build(c, source, binary, folder, cancel):
+    """Build a single saved source with a snapshot of registry/git dependencies."""
+    try:
+        import tomllib
+    except ImportError:
+        raise ValueError('CargoモードにはPython 3.11以上が必要です')
+    manifest = (Path(c['_root']) / c.get('cargo_manifest', 'Cargo.toml')).resolve()
+    original = manifest.read_bytes()
+    data = tomllib.loads(original.decode('utf-8-sig'))
+    # Local project code is deliberately not pulled into a frozen single-file submission.
+    unsupported = set(data) - {'package', 'dependencies', 'dev-dependencies', 'features', 'profile', 'bin', 'workspace'}
+    if unsupported or data.get('workspace'):
+        raise ValueError('Cargoモードは単一ファイルと独立した依存設定に対応します。workspace・lib・build-dependencies・target・patch等には対応していません')
+    package = data.get('package', {})
+    if package.get('build') or any(isinstance(v, dict) for v in package.values()):
+        raise ValueError('独自build.rs・workspaceから継承したpackage設定には対応していません')
+    for table in ('dependencies', 'dev-dependencies'):
+        for dep in data.get(table, {}).values():
+            if isinstance(dep, dict) and ('path' in dep or 'workspace' in dep):
+                raise ValueError('path依存・workspace依存には対応していません。提出用のソースを単一ファイルにまとめてください')
+
+    def toml_value(value):
+        if isinstance(value, dict):
+            return '{' + ', '.join(json.dumps(k) + ' = ' + toml_value(v) for k, v in value.items()) + '}'
+        if isinstance(value, list):
+            return '[' + ', '.join(toml_value(v) for v in value) + ']'
+        if isinstance(value, (str, bool, int, float)):
+            return json.dumps(value, ensure_ascii=False, allow_nan=False)
+        raise ValueError('Cargo.tomlに未対応の値が含まれています')
+
+    project = folder / 'cargo-project'
+    project.mkdir()
+    # Retain the package identity so an existing lockfile can be reused.
+    selected = {k: package[k] for k in ('name', 'version', 'edition', 'rust-version') if k in package}
+    selected.setdefault('name', 'ahc-lab-solver')
+    selected.setdefault('version', '0.1.0')
+    selected.setdefault('edition', '2021')
+    selected.update(autobins=False, autolib=False, autoexamples=False, autotests=False, autobenches=False, build=False)
+    text = '[package]\n' + '\n'.join(k + ' = ' + toml_value(v) for k, v in selected.items())
+    for table in ('dependencies', 'dev-dependencies', 'features', 'profile'):
+        if table in data:
+            text += '\n\n[' + table + ']\n' + '\n'.join(json.dumps(k) + ' = ' + toml_value(v) for k, v in data[table].items())
+    text += '\n\n[workspace]\n\n[[bin]]\nname = "ahc-lab-solver"\npath = ' + toml_value(source.as_posix()) + '\n'
+    (folder / 'Cargo.original.toml').write_bytes(original)
+    generated = project / 'Cargo.toml'
+    generated.write_text(text, encoding='utf-8')
+    lockfile = manifest.with_name('Cargo.lock')
+    if lockfile.is_file():
+        shutil.copyfile(lockfile, project / 'Cargo.lock')
+    args = ['cargo', 'build', '--release', '--manifest-path', str(generated), '--bin', 'ahc-lab-solver',
+            '--target-dir', str(Path(c['runs']) / '.cargo-target'), '--message-format=json']
+    for key, flag in (('cargo_offline', '--offline'), ('cargo_locked', '--locked')):
+        if c.get(key):
+            args.append(flag)
+    if c.get('cargo_features'):
+        args += ['--features', ','.join(c['cargo_features'])]
+    build = run_process(args, c['_root'], None, folder / 'build.stdout.txt', folder / 'build.stderr.txt',
+                        float(c.get('build_timeout_seconds', 120)), cancel)
+    executable = None
+    with (folder / 'build.stderr.txt').open('a', encoding='utf-8') as errors:
+        for line in (folder / 'build.stdout.txt').read_text(encoding='utf-8', errors='replace').splitlines():
+            try:
+                message = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(message, dict):
+                continue
+            if message.get('reason') == 'compiler-message':
+                errors.write(message.get('message', {}).get('rendered') or '')
+            if (message.get('reason') == 'compiler-artifact' and message.get('target', {}).get('name') == 'ahc-lab-solver'
+                    and Path(message.get('target', {}).get('src_path', '')).resolve() == source.resolve() and message.get('executable')):
+                executable = Path(message['executable'])
+    if build['status'] == 'ok':
+        if not executable or not executable.is_file():
+            raise ValueError('Cargoのビルド成果物が見つかりません。build.stdout.txtを確認してください')
+        shutil.copy2(executable, binary)
+    return build
 
 
 def select_cases(c, count):
@@ -481,10 +572,13 @@ class Lab:
             binary = folder / ('solver.exe' if os.name == 'nt' else 'solver')
             variables = {'python': sys.executable, 'root': c['_root'], 'source': source, 'binary': binary, 'solver': source}
             build = c.get('build_command')
-            if build:
+            if build or c.get('build_mode') == 'cargo':
                 self.active['state'] = 'ビルド中'
-                b = run_process(command(build, variables), c['_root'], None, folder / 'build.stdout.txt',
-                                folder / 'build.stderr.txt', float(c.get('build_timeout_seconds', 120)), self.cancel)
+                if c.get('build_mode') == 'cargo':
+                    b = cargo_build(c, source, binary, folder, self.cancel)
+                else:
+                    b = run_process(command(build, variables), c['_root'], None, folder / 'build.stdout.txt',
+                                    folder / 'build.stderr.txt', float(c.get('build_timeout_seconds', 120)), self.cancel)
                 result['build'] = b
                 if b['status'] != 'ok' or not binary.is_file():
                     raise ValueError('ビルドが完了しませんでした。build.stderr.txt を確認してください')
