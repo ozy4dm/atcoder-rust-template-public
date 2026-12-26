@@ -31,7 +31,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-# Add external crates here.
+proconio = "=0.5.0"
 
 [[bin]]
 name = "main"
@@ -61,7 +61,7 @@ path = "main.rs"
 
 `main.rs` を編集・保存し、`open-lab.cmd` から画面を開きます。
 共通部品は [library.rs](../../ahc-human/library.rs)、構造の見本は [examples](../../ahc-human/examples/README.md) を参照してください。
-外部クレートはこのフォルダの `Cargo.toml` の `[dependencies]` に追加します。LabはCargoのreleaseビルドを使います（Python 3.11以上が必要）。初回は依存クレートの取得に通信が必要な場合があります。
+proconio 0.5.0 は設定済みです。追加のクレートはこのフォルダの `Cargo.toml` の `[dependencies]` に追加します。LabはCargoのreleaseビルドを使います（Python 3.11以上が必要）。初回は依存クレートの取得に通信が必要な場合があります。
 
 ## 最初の設定
 

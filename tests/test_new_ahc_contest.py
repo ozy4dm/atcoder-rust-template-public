@@ -34,7 +34,7 @@ class NewContestTests(unittest.TestCase):
         self.assertEqual(c['inputs'],str(target/'inputs'))
         self.assertFalse(c['ready'])
         self.assertEqual(c['build_mode'],'cargo')
-        self.assertTrue((target/'Cargo.toml').is_file())
+        self.assertIn('proconio = "=0.5.0"', (target/'Cargo.toml').read_text(encoding='utf-8'))
         for name in ['tools','inputs','runs','submissions']:self.assertTrue((target/name).is_dir())
         self.assertEqual((target/'main.rs').read_bytes(),b'fn main() {}\r\n')
         (target/'main.rs').write_text('user changes',encoding='utf-8')
